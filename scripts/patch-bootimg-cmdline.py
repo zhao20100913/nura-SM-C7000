@@ -66,7 +66,8 @@ def set_cmdline(data: bytearray, cmdline: str) -> None:
     data[CMDLINE_OFFSET:CMDLINE_OFFSET + CMDLINE_LEN] = raw.ljust(CMDLINE_LEN, b"\0")
 
 
-def rewrite(cmdline: str, root_uuid: str, drop: list) -> str:
+def rewrite(cmdline: str, root_uuid: str, drop: list, extra_console=None,
+            append=None) -> str:
     parts = cmdline.split()
     out = []
     seen_root = False
@@ -85,6 +86,16 @@ def rewrite(cmdline: str, root_uuid: str, drop: list) -> str:
         out.append("pmos_root_uuid=%s" % root_uuid)
     if not any(t.startswith("console=") for t in out):
         out.insert(0, "console=ttyMSM0,115200n8")
+    # Diagnostic images mirror the kernel log to the framebuffer as well, so a
+    # panic or an early boot failure is visible on the phone screen without a
+    # serial cable.  Passed as the *last* console= so /dev/console follows it.
+    if extra_console:
+        token = "console=%s" % extra_console
+        if token not in out:
+            out.append(token)
+    for token in (append or []):
+        if token and token not in out:
+            out.append(token)
     return " ".join(out)
 
 
@@ -96,6 +107,10 @@ def main() -> None:
                     help="UUID of the new root filesystem (pmos_root_uuid)")
     ap.add_argument("--drop", action="append", default=[],
                     help="token to remove from the command line (repeatable)")
+    ap.add_argument("--extra-console", default=None,
+                    help="add an extra console= (e.g. tty0) as the last console")
+    ap.add_argument("--append", action="append", default=[],
+                    help="append a token to the command line (repeatable)")
     args = ap.parse_args()
 
     data = bytearray(open(args.input, "rb").read())
@@ -105,7 +120,8 @@ def main() -> None:
         sys.exit("error: --root-uuid does not look like a UUID: %r" % args.root_uuid)
 
     old = hdr["cmdline"]
-    new = rewrite(old, args.root_uuid, [d for d in args.drop if d])
+    new = rewrite(old, args.root_uuid, [d for d in args.drop if d], args.extra_console,
+                  [t for t in args.append if t])
 
     page = hdr["page_size"]
     kernel_end = page + hdr["kernel_size"]

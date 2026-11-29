@@ -1,8 +1,21 @@
 #!/bin/sh
-# Start KDE Plasma (Wayland first, X11 fallback) on /dev/tty1
-# (see ../home/c7/.bash_profile).  The user bus must be the one logind set
-# up for this session, like the Phosh launcher, so Plasma's systemd user
-# units start correctly.
+# Start KDE Plasma (Wayland first, X11 fallback) on /dev/tty1.
+#
+# Why this script is not simply "exec startplasma-wayland":
+#
+#  * On this board a crash in the msm DRM / a530 GPU path resets the whole
+#    SoC, so Plasma's stderr is lost unless it is on disk and flushed.
+#  * The phone has no keyboard, so "drop to a shell and look around" only
+#    works over ssh - and ssh needs the USB gadget to be up.
+#
+# So every start leaves a trace, and two failed starts in a row drop to a
+# stable shell instead of looping forever:
+#
+#   ~/c7-diag.log        static dump (cmdline, DRM devices, modules, dmesg tail)
+#   ~/c7-boot.log        kernel log of this boot, flushed to disk as it grows
+#   ~/c7-boot.prev.log   kernel log of the previous (crashed) boot
+#   ~/.kde-session.log   Plasma's own stdout/stderr
+#   ~/c7-kde-started     timestamp of the last Plasma start (crash-loop guard)
 set -u
 
 export C7_SESSION_STARTED=1
@@ -20,22 +33,119 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
 	export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 fi
 
-# No DRM device usually means the panel driver did not bind (or the DTB did
-# not match); starting KWin anyway only produces a crash loop.
-if [ ! -e /dev/dri/card0 ]; then
-	echo "c7-start-kde: no /dev/dri/card0, staying on a shell" >&2
-	echo "c7-start-kde: check dmesg for the s6e3fa3 panel and msm drm" >&2
+HOME_DIR="${HOME:-/home/$(id -un)}"
+DIAG="$HOME_DIR/c7-diag.log"
+BOOTLOG="$HOME_DIR/c7-boot.log"
+PREVLOG="$HOME_DIR/c7-boot.prev.log"
+KLOG="$HOME_DIR/.kde-session.log"
+STAMP="$HOME_DIR/c7-kde-started"
+
+say() { printf '%s\n' "$*"; printf '%s\n' "$*" >>"$DIAG"; }
+
+if sudo -n true 2>/dev/null; then
+	SUDO="sudo -n"
+else
+	SUDO=""
+fi
+
+# ---- static diagnostics -------------------------------------------------
+{
+	echo "===== c7-start-kde $(date -Is) ====="
+	echo "--- cmdline"; cat /proc/cmdline 2>&1
+	echo "--- uname"; uname -a 2>&1
+	echo "--- /dev/dri"; ls -l /dev/dri 2>&1
+	echo "--- /sys/class/drm"; ls -l /sys/class/drm 2>&1
+	echo "--- lsmod (msm/gpu)"; lsmod 2>/dev/null | grep -Ei 'msm|adreno|gpu|a5xx' || echo '(none)'
+	echo "--- dmesg (drm/msm/firmware/gpu/panic/oops)"
+	$SUDO dmesg 2>/dev/null | grep -Ei 'drm|msm|firmware|a5xx|adreno|gpu|panic|oops|BUG|timed out|failed' | tail -80 || true
+	echo "--- loginctl"; loginctl list-sessions 2>&1 || true
+	echo "--- launchers"; command -v startplasma-wayland startplasma-x11 2>&1
+} >"$DIAG" 2>&1
+
+# ---- keep the previous boot's kernel log, then print it ------------------
+if [ -s "$BOOTLOG" ]; then
+	mv -f "$BOOTLOG" "$PREVLOG" 2>/dev/null || true
+fi
+if [ -s "$PREVLOG" ]; then
+	echo
+	echo "===== previous boot, last 80 kernel messages ====="
+	tail -n 80 "$PREVLOG"
+	echo "===== end of previous boot log ====="
+	echo
+fi
+
+# ---- crash-loop guard ---------------------------------------------------
+NOW=$(date +%s)
+LAST=0
+[ -f "$STAMP" ] && LAST=$(cat "$STAMP" 2>/dev/null || echo 0)
+case "$LAST" in ''|*[!0-9]*) LAST=0;; esac
+if [ "$LAST" -gt 0 ] && [ $((NOW - LAST)) -lt 150 ]; then
+	say "c7-start-kde: Plasma started $((NOW - LAST))s ago and the phone came back"
+	say "c7-start-kde: this looks like a crash loop; staying on a stable shell"
+	echo
+	echo "KDE crashed on the previous boot, so KDE auto-start is paused for now."
+	echo "Read:  tail -n 120 ~/c7-boot.prev.log"
+	echo "       cat ~/c7-diag.log"
+	echo "       tail -n 120 ~/.kde-session.log"
+	echo "Try again later:  /usr/local/bin/c7-start-kde"
+	echo
 	exec bash -l
 fi
 
-if command -v startplasma-wayland >/dev/null 2>&1; then
-	echo "c7-start-kde: starting Plasma (Wayland); log: ~/.kde-session.log"
-	exec startplasma-wayland > "$HOME/.kde-session.log" 2>&1
-elif command -v startplasma-x11 >/dev/null 2>&1; then
-	echo "c7-start-kde: starting Plasma (X11); log: ~/.kde-session.log"
-	exec startplasma-x11 > "$HOME/.kde-session.log" 2>&1
-else
-	echo "c7-start-kde: no plasma session launcher found" >&2
-	echo "c7-start-kde: startplasma-wayland / startplasma-x11 missing" >&2
+if [ ! -e /dev/dri/card0 ]; then
+	say "c7-start-kde: no /dev/dri/card0, staying on a shell"
+	say "c7-start-kde: the msm DRM device did not come up; see $DIAG"
 	exec bash -l
 fi
+
+printf '%s' "$NOW" >"$STAMP"
+
+# ---- keep a synced copy of the kernel log -------------------------------
+: >"$BOOTLOG"
+(
+	n=0
+	timeout 3600 $SUDO dmesg -w 2>&1 | while IFS= read -r line; do
+		printf '%s\n' "$line" >>"$BOOTLOG"
+		n=$((n + 1))
+		[ $((n % 8)) -eq 0 ] && sync
+	done
+) &
+CAPTURE_PID=$!
+
+# ---- keep Mesa off the a530 ---------------------------------------------
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+export KWIN_DRM_DISABLE_MODIFIERS=1
+export KWIN_DRM_USE_PLANE_PROPERTIES=0
+export KWIN_COMPOSE=O2
+export QT_QUICK_BACKEND=software
+
+say "c7-start-kde: starting Plasma (Wayland), software rendering"
+say "c7-start-kde: plasma $KLOG  kernel $BOOTLOG  diag $DIAG"
+
+if command -v startplasma-wayland >/dev/null 2>&1; then
+	echo "c7-start-kde: starting Plasma (Wayland); log $KLOG"
+	startplasma-wayland >"$KLOG" 2>&1
+	RC=$?
+	kill "$CAPTURE_PID" 2>/dev/null || true
+	say "c7-start-kde: startplasma-wayland exited rc=$RC"
+	if [ "$RC" -ne 0 ]; then
+		echo "----- last 100 lines of $KLOG -----"
+		tail -n 100 "$KLOG"
+	fi
+elif command -v startplasma-x11 >/dev/null 2>&1; then
+	echo "c7-start-kde: starting Plasma (X11); log $KLOG"
+	startplasma-x11 >"$KLOG" 2>&1
+	RC=$?
+	kill "$CAPTURE_PID" 2>/dev/null || true
+	say "c7-start-kde: startplasma-x11 exited rc=$RC"
+	if [ "$RC" -ne 0 ]; then
+		echo "----- last 100 lines of $KLOG -----"
+		tail -n 100 "$KLOG"
+	fi
+else
+	say "c7-start-kde: no plasma session launcher found"
+fi
+
+exec bash -l
