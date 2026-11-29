@@ -41,6 +41,10 @@ on:
         description: "Initial ext4 image size in GiB (grown to fill USERDATA on first boot)"
         required: false
         default: "5"
+      extra_cmdline:
+        description: "Extra kernel cmdline tokens, space separated (e.g. msm.skip_gpu=1)"
+        required: false
+        default: ""
   push:
     branches: [ main ]
     paths:
@@ -66,6 +70,7 @@ jobs:
       DESKTOP: ${{ inputs.desktop || 'kde' }}
       BASE_ARTIFACT_ID: ${{ inputs.base_artifact_id }}
       ROOTFS_SIZE_GB: ${{ inputs.rootfs_size_gb || '5' }}
+      EXTRA_CMDLINE: ${{ inputs.extra_cmdline }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
@@ -123,12 +128,14 @@ jobs:
       # ---------------------------------------------------------------- image
       - name: Patch the boot image for the Ubuntu root filesystem
         run: |
+          EXTRA_ARGS=""
+          for tok in $EXTRA_CMDLINE; do EXTRA_ARGS="$EXTRA_ARGS --append $tok"; done
           python3 scripts/patch-bootimg-cmdline.py \
             --input base/boot.img \
             --output out/ubuntu-boot.img \
             --root-uuid "$(cat out/ubuntu-c7lte-root.img.uuid)" \
             --drop lk2nd.pass-ramoops \
-            --extra-console tty0
+            --extra-console tty0 $EXTRA_ARGS
 
       - name: Fix early initramfs (boot.img) for the C7
         # Same prologue as the pmOS build: /init dies in setup_log() on the
