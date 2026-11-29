@@ -40,7 +40,7 @@ on:
       rootfs_size_gb:
         description: "Initial ext4 image size in GiB (grown to fill USERDATA on first boot)"
         required: false
-        default: "3"
+        default: "5"
   push:
     branches: [ main ]
     paths:
