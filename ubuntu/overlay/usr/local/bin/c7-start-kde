@@ -1,151 +1,138 @@
 #!/bin/sh
-# Start KDE Plasma (Wayland first, X11 fallback) on /dev/tty1.
+# c7-start-kde - KDE Plasma launcher for the Galaxy C7 (c7lte), DIAGNOSTIC build.
 #
-# Why this script is not simply "exec startplasma-wayland":
+# Every boot this does four things, in order:
+#   1. prints the tail of the *previous* boot's kernel log and systemd journal,
+#      so a crash that hard-resets the SoC still leaves readable evidence;
+#   2. writes a static hardware/driver snapshot to ~/c7-diag.log;
+#   3. starts two durable loggers (dmesg -w and journalctl -f, synced while they
+#      are written) plus a 2 s heartbeat, then starts Plasma on llvmpipe;
+#   4. if the previous boot started Plasma and the phone came back, it stops at
+#      a shell instead of looping.
 #
-#  * On this board a crash in the msm DRM / a530 GPU path resets the whole
-#    SoC, so Plasma's stderr is lost unless it is on disk and flushed.
-#  * The phone has no keyboard, so "drop to a shell and look around" only
-#    works over ssh - and ssh needs the USB gadget to be up.
-#
-# So every start leaves a trace, and two failed starts in a row drop to a
-# stable shell instead of looping forever:
-#
-#   ~/c7-diag.log        static dump (cmdline, DRM devices, modules, dmesg tail)
-#   ~/c7-boot.log        kernel log of this boot, flushed to disk as it grows
-#   ~/c7-boot.prev.log   kernel log of the previous (crashed) boot
-#   ~/.kde-session.log   Plasma's own stdout/stderr
-#   ~/c7-kde-started     timestamp of the last Plasma start (crash-loop guard)
-set -u
+# Logs: ~/c7-boot.log (this boot, kernel), ~/c7-boot.prev.log (crashed boot),
+#       ~/c7-journal.log / ~/c7-journal.prev.log (systemd), ~/c7-heartbeat.log,
+#       ~/c7-diag.log, ~/.kde-session.log
 
-export C7_SESSION_STARTED=1
+exec >>/dev/tty1 2>&1
+
+HOME=/home/c7
+LOG=$HOME/c7-boot.log
+PREV=$HOME/c7-boot.prev.log
+JLOG=$HOME/c7-journal.log
+JREV=$HOME/c7-journal.prev.log
+HB=$HOME/c7-heartbeat.log
+DIAG=$HOME/c7-diag.log
+MARK=$HOME/c7-kde-started
+SUDO="sudo -n"
+
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}
+
+# ---------------------------------------------------------- previous boot logs
+if [ -s "$LOG" ]; then
+    mv -f "$LOG" "$PREV" 2>/dev/null || cp -f "$LOG" "$PREV" 2>/dev/null
+    echo "========== previous boot: last 120 kernel messages =========="
+    tail -n 120 "$PREV"
+    echo "========== end of previous kernel log =========="
+fi
+if [ -s "$JLOG" ]; then
+    mv -f "$JLOG" "$JREV" 2>/dev/null || cp -f "$JLOG" "$JREV" 2>/dev/null
+fi
+if [ -s "$JREV" ]; then
+    echo "========== previous boot: last 40 journal lines =========="
+    tail -n 40 "$JREV"
+    echo "========== end of previous journal =========="
+fi
+
+# ------------------------------------------------------------------ diag dump
+{
+    echo "=== c7-diag $(date) ==="
+    uname -a
+    echo "--- cmdline";            cat /proc/cmdline
+    echo "--- uptime";             cat /proc/uptime
+    echo "--- /dev/dri";           ls -l /dev/dri 2>&1
+    echo "--- connectors"
+    for f in /sys/class/drm/*/status; do echo "    $f: $(cat "$f" 2>/dev/null)"; done
+    echo "--- modules"
+    lsmod 2>/dev/null | grep -Ei 'msm|gpu|adreno|a5|drm|panel|wcn|qcom' || echo "    (none)"
+    echo "--- firmware"
+    ls /lib/firmware/adreno 2>&1 | head -20
+    ls /lib/firmware/qcom 2>&1 | head -40
+    echo "--- thermal"
+    for f in /sys/class/thermal/thermal_zone*/type; do
+        t=$(cat "$f" 2>/dev/null); d=$(dirname "$f")
+        echo "    $t = $(cat "$d/temp" 2>/dev/null)"
+    done
+    echo "--- power_supply";       ls /sys/class/power_supply 2>&1
+    echo "--- loginctl";           loginctl list-sessions 2>&1
+} > "$DIAG" 2>&1
+
+# ---------------------------------------------------------------- crash guard
+if [ -f "$MARK" ]; then
+    was=$(cat "$MARK" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    if [ "$now" -ge 0 ] 2>/dev/null && [ $((now - was)) -lt 600 ] 2>/dev/null; then
+        echo ""
+        echo "============================================================="
+        echo "KDE crashed on the previous boot; KDE auto-start is paused."
+        echo "  kernel log of that boot : tail -n 200 ~/c7-boot.prev.log"
+        echo "  systemd journal         : tail -n 200 ~/c7-journal.prev.log"
+        echo "  last heartbeats         : tail -n 5 ~/c7-heartbeat.log"
+        echo "  diag                    : cat ~/c7-diag.log"
+        echo "  start KDE again         : /usr/local/bin/c7-start-kde"
+        echo "============================================================="
+        exec bash -l
+    fi
+fi
+
+# --------------------------------------------------------------- loggers
+rm -f "$LOG" "$JLOG"
+( $SUDO dmesg -w 2>&1 | while IFS= read -r l; do
+      printf '%s\n' "$l" >> "$LOG"; sync
+  done ) &
+( $SUDO journalctl -f -o short-precise --no-pager 2>&1 | while IFS= read -r l; do
+      printf '%s\n' "$l" >> "$JLOG"
+      n=$((n + 1)); [ $((n % 10)) -eq 0 ] && sync
+  done ) &
+( while :; do
+      printf '%s uptime=%s\n' "$(date +%s)" "$(cut -d' ' -f1 /proc/uptime)" >> "$HB"
+      sync; sleep 2
+  done ) &
+
+# --------------------------------------------------------------- environment
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE
 export DESKTOP_SESSION=plasma
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
-
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-	export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-fi
-if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-	export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-fi
-
-HOME_DIR="${HOME:-/home/$(id -un)}"
-DIAG="$HOME_DIR/c7-diag.log"
-BOOTLOG="$HOME_DIR/c7-boot.log"
-PREVLOG="$HOME_DIR/c7-boot.prev.log"
-KLOG="$HOME_DIR/.kde-session.log"
-STAMP="$HOME_DIR/c7-kde-started"
-
-say() { printf '%s\n' "$*"; printf '%s\n' "$*" >>"$DIAG"; }
-
-if sudo -n true 2>/dev/null; then
-	SUDO="sudo -n"
-else
-	SUDO=""
-fi
-
-# ---- static diagnostics -------------------------------------------------
-{
-	echo "===== c7-start-kde $(date -Is) ====="
-	echo "--- cmdline"; cat /proc/cmdline 2>&1
-	echo "--- uname"; uname -a 2>&1
-	echo "--- /dev/dri"; ls -l /dev/dri 2>&1
-	echo "--- /sys/class/drm"; ls -l /sys/class/drm 2>&1
-	echo "--- lsmod (msm/gpu)"; lsmod 2>/dev/null | grep -Ei 'msm|adreno|gpu|a5xx' || echo '(none)'
-	echo "--- dmesg (drm/msm/firmware/gpu/panic/oops)"
-	$SUDO dmesg 2>/dev/null | grep -Ei 'drm|msm|firmware|a5xx|adreno|gpu|panic|oops|BUG|timed out|failed' | tail -80 || true
-	echo "--- loginctl"; loginctl list-sessions 2>&1 || true
-	echo "--- launchers"; command -v startplasma-wayland startplasma-x11 2>&1
-} >"$DIAG" 2>&1
-
-# ---- keep the previous boot's kernel log, then print it ------------------
-if [ -s "$BOOTLOG" ]; then
-	mv -f "$BOOTLOG" "$PREVLOG" 2>/dev/null || true
-fi
-if [ -s "$PREVLOG" ]; then
-	echo
-	echo "===== previous boot, last 80 kernel messages ====="
-	tail -n 80 "$PREVLOG"
-	echo "===== end of previous boot log ====="
-	echo
-fi
-
-# ---- crash-loop guard ---------------------------------------------------
-NOW=$(date +%s)
-LAST=0
-[ -f "$STAMP" ] && LAST=$(cat "$STAMP" 2>/dev/null || echo 0)
-case "$LAST" in ''|*[!0-9]*) LAST=0;; esac
-if [ "$LAST" -gt 0 ] && [ $((NOW - LAST)) -lt 150 ]; then
-	say "c7-start-kde: Plasma started $((NOW - LAST))s ago and the phone came back"
-	say "c7-start-kde: this looks like a crash loop; staying on a stable shell"
-	echo
-	echo "KDE crashed on the previous boot, so KDE auto-start is paused for now."
-	echo "Read:  tail -n 120 ~/c7-boot.prev.log"
-	echo "       cat ~/c7-diag.log"
-	echo "       tail -n 120 ~/.kde-session.log"
-	echo "Try again later:  /usr/local/bin/c7-start-kde"
-	echo
-	exec bash -l
-fi
-
-if [ ! -e /dev/dri/card0 ]; then
-	say "c7-start-kde: no /dev/dri/card0, staying on a shell"
-	say "c7-start-kde: the msm DRM device did not come up; see $DIAG"
-	exec bash -l
-fi
-
-printf '%s' "$NOW" >"$STAMP"
-
-# ---- keep a synced copy of the kernel log -------------------------------
-: >"$BOOTLOG"
-(
-	n=0
-	timeout 3600 $SUDO dmesg -w 2>&1 | while IFS= read -r line; do
-		printf '%s\n' "$line" >>"$BOOTLOG"
-		n=$((n + 1))
-		[ $((n % 8)) -eq 0 ] && sync
-	done
-) &
-CAPTURE_PID=$!
-
-# ---- keep Mesa off the a530 ---------------------------------------------
+export QT_QUICK_BACKEND=software
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
 export KWIN_DRM_DISABLE_MODIFIERS=1
 export KWIN_DRM_USE_PLANE_PROPERTIES=0
 export KWIN_COMPOSE=O2
-export QT_QUICK_BACKEND=software
+export KDE_FULL_SESSION=true
+export KDE_SESSION_VERSION=6
+unset DISPLAY
 
-say "c7-start-kde: starting Plasma (Wayland), software rendering"
-say "c7-start-kde: plasma $KLOG  kernel $BOOTLOG  diag $DIAG"
-
-if command -v startplasma-wayland >/dev/null 2>&1; then
-	echo "c7-start-kde: starting Plasma (Wayland); log $KLOG"
-	startplasma-wayland >"$KLOG" 2>&1
-	RC=$?
-	kill "$CAPTURE_PID" 2>/dev/null || true
-	say "c7-start-kde: startplasma-wayland exited rc=$RC"
-	if [ "$RC" -ne 0 ]; then
-		echo "----- last 100 lines of $KLOG -----"
-		tail -n 100 "$KLOG"
-	fi
-elif command -v startplasma-x11 >/dev/null 2>&1; then
-	echo "c7-start-kde: starting Plasma (X11); log $KLOG"
-	startplasma-x11 >"$KLOG" 2>&1
-	RC=$?
-	kill "$CAPTURE_PID" 2>/dev/null || true
-	say "c7-start-kde: startplasma-x11 exited rc=$RC"
-	if [ "$RC" -ne 0 ]; then
-		echo "----- last 100 lines of $KLOG -----"
-		tail -n 100 "$KLOG"
-	fi
-else
-	say "c7-start-kde: no plasma session launcher found"
+if [ ! -e /dev/dri/card0 ]; then
+    echo "c7-start-kde: no /dev/dri/card0 - dropping to a shell"
+    exec bash -l
 fi
 
+date +%s > "$MARK" 2>/dev/null
+
+echo ""
+echo "c7-start-kde: starting Plasma (llvmpipe); logging to ~/c7-boot.log + ~/c7-journal.log"
+startplasma-wayland > "$HOME/.kde-session.log" 2>&1
+rc=$?
+echo "c7-start-kde: startplasma-wayland exited with $rc"
+if command -v startplasma-x11 >/dev/null 2>&1; then
+    echo "c7-start-kde: trying startplasma-x11"
+    startplasma-x11 > "$HOME/.kde-x11.log" 2>&1
+    echo "c7-start-kde: startplasma-x11 exited with $?"
+fi
 exec bash -l
