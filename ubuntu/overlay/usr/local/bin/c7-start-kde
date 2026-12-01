@@ -116,7 +116,7 @@ export GALLIUM_DRIVER=llvmpipe
 export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
 export KWIN_DRM_DISABLE_MODIFIERS=1
 export KWIN_DRM_USE_PLANE_PROPERTIES=0
-export KWIN_COMPOSE=O2
+export KWIN_COMPOSE=Q
 export KDE_FULL_SESSION=true
 export KDE_SESSION_VERSION=6
 unset DISPLAY
@@ -134,7 +134,8 @@ systemctl --user mask plasma-powerdevil.service >/dev/null 2>&1 || true
 date +%s > "$MARK" 2>/dev/null
 
 echo ""
-echo "c7-start-kde: starting Plasma (llvmpipe); logging to ~/c7-boot.log + ~/c7-journal.log"
+echo "c7-start-kde: power: $(for p in /sys/class/power_supply/*; do [ -d "$p" ] || continue; printf '%s=%s%%/%s ' "$(basename "$p")" "$(cat "$p/capacity" 2>/dev/null || echo -)" "$(cat "$p/status" 2>/dev/null || echo -)"; done)"
+echo "c7-start-kde: starting Plasma (QPainter scene); logging to ~/c7-boot.log + ~/c7-journal.log"
 startplasma-wayland > "$HOME/.kde-session.log" 2>&1
 rc=$?
 echo "c7-start-kde: startplasma-wayland exited with $rc"

@@ -233,6 +233,17 @@ mkdir -p "$ROOT/lib/modules"
 cp -a "$BASE/lib/modules/$KREL" "$ROOT/lib/modules/"
 mkdir -p "$ROOT/lib/firmware"
 cp -a "$BASE/lib/firmware/." "$ROOT/lib/firmware/"
+
+# The mainline msm driver loads the Adreno blobs from adreno/, while the pmOS
+# firmware package ships them under qcom/.  Without these the GPU never probes
+# and KWin/Mesa end up with no render node.
+mkdir -p "$ROOT/lib/firmware/adreno"
+for f in a530_pfp.fw a530_pm4.fw; do
+	if [ -f "$ROOT/lib/firmware/qcom/$f" ] && [ ! -e "$ROOT/lib/firmware/adreno/$f" ]; then
+		cp "$ROOT/lib/firmware/qcom/$f" "$ROOT/lib/firmware/adreno/$f"
+		echo "  adreno: $f"
+	fi
+done
 in_root depmod -a "$KREL"
 
 # ------------------------------------------------------------------ services
