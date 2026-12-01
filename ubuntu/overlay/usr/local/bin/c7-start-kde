@@ -43,6 +43,9 @@ if [ -s "$JREV" ]; then
     echo "========== previous boot: last 40 journal lines =========="
     tail -n 40 "$JREV"
     echo "========== end of previous journal =========="
+    echo "========== previous boot: kwin / drm / crash lines =========="
+    grep -iE 'kwin|segfault|SIGSEGV|SIGABRT|SIGBUS|drm_|backlight|powerdevil|atomic' "$JREV" 2>/dev/null | tail -n 40
+    echo "========== end of kwin lines =========="
 fi
 
 # ------------------------------------------------------------------ diag dump
@@ -122,6 +125,11 @@ if [ ! -e /dev/dri/card0 ]; then
     echo "c7-start-kde: no /dev/dri/card0 - dropping to a shell"
     exec bash -l
 fi
+
+# Powerdevil talks to the panel backlight through DSI (set_display_brightness).
+# The previous boot died ~0.3 s after that helper was activated, so powerdevil
+# is masked for this test build: no userspace backlight traffic at all.
+systemctl --user mask plasma-powerdevil.service >/dev/null 2>&1 || true
 
 date +%s > "$MARK" 2>/dev/null
 
