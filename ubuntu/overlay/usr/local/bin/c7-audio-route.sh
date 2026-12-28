@@ -39,9 +39,16 @@ switch_on() {
 	amixer -c "$CARD" sset "$1" on >/dev/null 2>&1 ||
 	amixer -c "$CARD" cset name="$1" on,on >/dev/null 2>&1 || true
 }
-for sw in "DAC1 Playback Switch" "SPO Playback Switch" \
-	"Mono Playback Switch" "HPO L Playback Switch" \
-	"HPO R Playback Switch" "SPKVOL L Switch" "SPKVOL R Switch"; do
+for sw in "DAC1 Playback Switch" \
+	"DAC1 MIXL DAC1 Switch" "DAC1 MIXR DAC1 Switch" \
+	"Stereo DAC MIXL DAC L1 Switch" "Stereo DAC MIXR DAC R1 Switch" \
+	"SPK MIXL DAC L2 Switch" "SPK MIXR DAC R2 Switch" \
+	"SPKVOL L Switch" "SPKVOL R Switch" \
+	"SPO L MIX DAC L2 Switch" "SPO R MIX DAC R2 Switch" \
+	"SPO L MIX SPKVOL L Switch" "SPO R MIX SPKVOL R Switch" \
+	"Mono MIX DAC L2 Switch" "Mono MIX DAC R2 Switch" \
+	"SPO Playback Switch" "Mono Playback Switch" \
+	"HPO L Playback Switch" "HPO R Playback Switch"; do
 	switch_on "$sw"
 done
 
