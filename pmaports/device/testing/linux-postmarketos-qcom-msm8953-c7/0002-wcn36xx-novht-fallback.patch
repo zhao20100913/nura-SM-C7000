@@ -1,0 +1,58 @@
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -1448,13 +1448,25 @@
+ {
+ 	struct wcn36xx_hal_config_sta_req_msg_v1 msg_body;
+ 	struct wcn36xx_hal_config_sta_params_v1 *sta_params;
++	bool use_vht;
+ 
+-	if (wcn->rf_id == RF_IRIS_WCN3680) {
++	/*
++	 * Some WCN3680 firmwares (e.g. the Samsung Galaxy C7 and Moto G5s Plus
++	 * stock firmware API 1.5.1.2) report rf_id WCN3680 but do not grant
++	 * DOT11AC in the feature-caps exchange.  They reject the full VHT-sized
++	 * V1 struct with HAL MEM_FAIL (5), so trust the capability the firmware
++	 * actually granted and use the NOVHT-truncated V1 layout otherwise.
++	 */
++	use_vht = wcn->rf_id == RF_IRIS_WCN3680 &&
++		  wcn36xx_firmware_get_feat_caps(wcn->fw_feat_caps, DOT11AC);
++	if (use_vht) {
+ 		INIT_HAL_MSG_V1(msg_body, WCN36XX_HAL_CONFIG_STA_REQ);
+ 	} else {
+ 		INIT_HAL_MSG(msg_body, WCN36XX_HAL_CONFIG_STA_REQ);
+ 		msg_body.header.len -= WCN36XX_DIFF_STA_PARAMS_V1_NOVHT;
+ 	}
++	wcn36xx_info("config sta: %s V1 layout (DOT11AC=%d)\n",
++		     use_vht ? "VHT" : "NOVHT", use_vht);
+ 
+ 	sta_params = &msg_body.sta_params;
+ 
+@@ -1622,18 +1634,27 @@
+ 	struct wcn36xx_hal_config_bss_params bss_v0;
+ 	struct wcn36xx_hal_config_sta_params_v1 *sta;
+ 	struct cfg80211_chan_def *chandef;
++	bool use_vht;
+ 	int ret;
+ 
+ 	msg_body = kzalloc_obj(*msg_body);
+ 	if (!msg_body)
+ 		return -ENOMEM;
+ 
+-	if (wcn->rf_id == RF_IRIS_WCN3680) {
++	/* See the matching comment in wcn36xx_smd_config_sta_v1(): trust the
++	 * firmware-granted DOT11AC capability instead of assuming every WCN3680
++	 * rf_id supports VHT.
++	 */
++	use_vht = wcn->rf_id == RF_IRIS_WCN3680 &&
++		  wcn36xx_firmware_get_feat_caps(wcn->fw_feat_caps, DOT11AC);
++	if (use_vht) {
+ 		INIT_HAL_MSG_V1((*msg_body), WCN36XX_HAL_CONFIG_BSS_REQ);
+ 	} else {
+ 		INIT_HAL_MSG((*msg_body), WCN36XX_HAL_CONFIG_BSS_REQ);
+ 		msg_body->header.len -= WCN36XX_DIFF_BSS_PARAMS_V1_NOVHT;
+ 	}
++	wcn36xx_info("config bss %pM: %s V1 layout (DOT11AC=%d)\n",
++		     bssid, use_vht ? "VHT" : "NOVHT", use_vht);
+ 
+ 	bss = &msg_body->bss_params;
+ 	sta = &bss->sta;
