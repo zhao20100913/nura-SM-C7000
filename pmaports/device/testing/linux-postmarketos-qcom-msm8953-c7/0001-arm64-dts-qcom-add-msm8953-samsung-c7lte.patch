@@ -2,7 +2,7 @@ diff --git a/arch/arm64/boot/dts/qcom/msm8953-samsung-c7lte.dts b/arch/arm64/boo
 new file mode 100644
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/msm8953-samsung-c7lte.dts
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,721 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Samsung Galaxy C7 (SM-C7000, "c7lte") - mainline MSM8953 device tree
@@ -12,9 +12,10 @@ new file mode 100644
 + *   arch/arm64/boot/dts/samsung/msm8953/msm8953-sec-c7lte_chn-pinctrl-r02.dtsi
 + * and from mainline msm8953-xiaomi-vince.dts.
 + *
-+ * STATUS: bring-up. Storage (eMMC/SD), UART, USB, display, touch, keys and
-+ * the WCNSS WiFi block are wired up here.  Sound, sensors, camera and NFC
-+ * are still missing (see docs/04-roadmap.md).
++ * STATUS: bring-up. Storage (eMMC/SD), UART, USB, display, touch, keys,
++ * the WCNSS WiFi block and the RT5659 audio codec on Quinary MI2S are wired
++ * up here.  Sensors, camera, NFC and the WCD voice codec are still missing
++ * (see docs/04-roadmap.md).
 + *
 + * Known C7 wiring (kept here as documentation, do not guess when adding
 + * the drivers):
@@ -276,13 +277,15 @@ new file mode 100644
 +	 */
 +	/* Only the pins our drivers actually use stay enabled: 4/5 UART, 24/50/94 panel,
 +	 * 65/95 touch, 76-80 WCNSS (wcss_wlan0/wlan1/wlan2/wlan), 85/86 keys, 133 SD
-+	 * card detect, 135/136 i2c7.  Reading the control register of any other pin
-+	 * raises a synchronous external abort on this bootloader (verified for pin
-+	 * 0 and pin 12), so the rest is reserved.
++	 * card detect, 135/136 i2c7, plus the audio pins (22/23 i2c6, 71/73/74
++	 * RT5659 control, 88/91/92/93 Quinary MI2S).  Reading the control register
++	 * of any other pin raises a synchronous external abort on this bootloader
++	 * (verified for pin 0 and pin 12), so the rest is reserved.
 +	 */
-+	gpio-reserved-ranges = <0 4>, <6 18>, <25 25>, <51 8>,
-+			       <60 1>, <64 1>, <66 10>, <81 4>, <87 7>,
-+			       <96 2>, <100 33>, <134 1>, <137 5>;
++	gpio-reserved-ranges = <0 4>, <6 16>, <25 25>, <51 8>,
++			       <60 1>, <64 1>, <66 5>, <72 1>, <75 1>,
++			       <81 4>, <87 1>, <89 2>, <96 2>, <100 33>,
++			       <134 1>, <137 5>;
 +
 +	/*
 +	 * SM5705: bit-banged I2C on gpio98/99, charger IRQ on gpio61,
@@ -367,6 +370,54 @@ new file mode 100644
 +		pins = "gpio65";
 +		function = "gpio";
 +		drive-strength = <2>;
++		bias-disable;
++	};
++
++	/* RT5659 control lines: reset (gpio71), 3V3 enable (gpio73) and
++	 * LDO enable (gpio74).  The codec driver requests reset and ldo1-en;
++	 * 3V3 is kept high by a GPIO hog for as long as the board boots. */
++	rt5659_ctl_default: rt5659-ctl-default-state {
++		pins = "gpio71", "gpio73", "gpio74";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	rt5659_3p3_hog: rt5659-3p3-hog {
++		gpio-hog;
++		gpios = <73 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "rt5659-3p3-en";
++	};
++
++	/* RT5659 is on BLSP2 QUP2 (i2c_6): SDA gpio22, SCL gpio23. */
++	i2c6_default: i2c6-default-state {
++		pins = "gpio22", "gpio23";
++		function = "blsp_i2c6";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	i2c6_sleep: i2c6-sleep-state {
++		pins = "gpio22", "gpio23";
++		function = "blsp_i2c6";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	/* Quinary MI2S is routed through the primary MI2S pads:
++	 * data/bit clock on gpio88/91/93, word select on gpio92. */
++	quin_mi2s_default: quin-mi2s-default-state {
++		pins = "gpio88", "gpio91", "gpio93";
++		function = "pri_mi2s";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	quin_mi2s_ws_default: quin-mi2s-ws-default-state {
++		pins = "gpio92";
++		function = "pri_mi2s_ws";
++		drive-strength = <8>;
 +		bias-disable;
 +	};
 +};
@@ -559,6 +610,117 @@ new file mode 100644
 +			interrupts = <62 IRQ_TYPE_EDGE_FALLING>;
 +			pinctrl-names = "default";
 +			pinctrl-0 = <&sm5705_fg_int_default>;
++		};
++	};
++};
++
++/*
++ * Audio: Realtek RT5659 on BLSP2 QUP2 (i2c_6) at 0x1b, connected to the
++ * MSM8953 QDSP6 Quinary MI2S port.  The C7 wires Quinary RX/TX to the
++ * primary MI2S pads (gpio88/91/93 + gpio92); the QDSP6 AFE's quin-iomux
++ * register selects that routing.  The codec has no MCLK on the mainline
++ * board, so the machine driver feeds its PLL from BCLK1.
++ */
++&i2c_6 {
++	status = "okay";
++	pinctrl-names = "default", "sleep";
++	pinctrl-0 = <&i2c6_default>;
++	pinctrl-1 = <&i2c6_sleep>;
++
++	rt5659: audio-codec@1b {
++		compatible = "realtek,rt5659";
++		reg = <0x1b>;
++		#sound-dai-cells = <1>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&rt5659_ctl_default>;
++		reset-gpios = <&tlmm 71 GPIO_ACTIVE_HIGH>;
++		ldo1-en-gpios = <&tlmm 74 GPIO_ACTIVE_HIGH>;
++
++		realtek,in3-differential;
++		realtek,in4-differential;
++	};
++};
++
++&lpass {
++	status = "okay";
++};
++
++/* Quinary capture uses SD1 (the downstream Samsung DTS sets
++ * qcom,msm-mi2s-tx-lines = <2>, i.e. bit 1). */
++&q6afedai {
++	dai@128 {
++		reg = <QUINARY_MI2S_TX>;
++		qcom,sd-lines = <1>;
++	};
++};
++
++&sound_card {
++	status = "okay";
++	compatible = "samsung,c7lte-sndcard";
++	model = "samsung-c7lte";
++
++	pinctrl-names = "default";
++	pinctrl-0 = <&quin_mi2s_default &quin_mi2s_ws_default>;
++
++	/* The generic machine driver already provides "Headset Mic"; only
++	 * the other RT5659 endpoints are declared here. */
++	widgets = "Headphone", "Headphone",
++		  "Speaker", "Speaker",
++		  "Earpiece", "Speaker",
++		  "Main Mic", "Microphone",
++		  "Sub Mic", "Microphone";
++
++	pin-switches = "Headphone", "Speaker", "Earpiece",
++		       "Headset Mic", "Main Mic", "Sub Mic";
++
++	audio-routing =
++		"Headphone", "HPOL",
++		"Headphone", "HPOR",
++		"Speaker", "SPOL",
++		"Speaker", "SPOR",
++		"Earpiece", "MONOOUT",
++		"IN1P", "Headset Mic",
++		"IN1N", "Headset Mic",
++		"IN3P", "MICBIAS3",
++		"IN3P", "Sub Mic",
++		"IN3N", "Sub Mic",
++		"IN4P", "MICBIAS2",
++		"IN4P", "Main Mic",
++		"IN4N", "Main Mic";
++
++	/delete-node/ primary-mi2s-dai-link;
++	/delete-node/ tertiary-mi2s-dai-link;
++
++	quinary-mi2s-playback-dai-link {
++		link-name = "Quinary MI2S Playback";
++
++		cpu {
++			sound-dai = <&q6afedai QUINARY_MI2S_RX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&rt5659 0>;
++		};
++	};
++
++	quinary-mi2s-capture-dai-link {
++		link-name = "Quinary MI2S Capture";
++
++		cpu {
++			sound-dai = <&q6afedai QUINARY_MI2S_TX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&rt5659 0>;
 +		};
 +	};
 +};

@@ -7,8 +7,12 @@ Before=NetworkManager.service c7-wifi.service bluetooth.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/msm-firmware-loader.sh
+ExecStart=/bin/bash /usr/bin/msm-firmware-loader.sh
 TimeoutStartSec=60
+# udev must not probe msm/ADSP before firmware_class.path is set (see
+# /etc/modprobe.d/c7-firmware.conf); load them explicitly once it is.
+ExecStartPost=/usr/sbin/modprobe msm
+ExecStartPost=/usr/sbin/modprobe qcom_q6v5_pas
 
 [Install]
 WantedBy=multi-user.target

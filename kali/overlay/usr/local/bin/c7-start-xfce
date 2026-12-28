@@ -9,6 +9,13 @@ chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 mkdir -p "$HOME/.local/state"
 exec >>"$HOME/.local/state/xfce-session.log" 2>&1
 echo "=== $(date) starting XFCE"
+# msm is loaded by msm-firmware-loader.service once the firmware partition is
+# published; wait for the DRM card instead of dropping to a shell at once.
+i=0
+while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
+	sleep 1
+	i=$((i + 1))
+done
 if [ ! -e /dev/dri/card0 ]; then
 	echo "no /dev/dri/card0"
 	exec bash

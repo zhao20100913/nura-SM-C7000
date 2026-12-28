@@ -61,6 +61,11 @@ timeout 5 systemctl --user is-system-running 2>&1
 echo "===== denial-session --check ====="
 timeout 20 /usr/bin/denial-session --check 2>&1 || echo "(--check rc=$?)"
 
+i=0
+while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
+	sleep 1
+	i=$((i + 1))
+done
 if [ ! -e /dev/dri/card0 ]; then
 	echo "c7-start-denial: no /dev/dri/card0; panel/DRM did not bind" >&2
 	diag

@@ -1,0 +1,73 @@
+--- a/sound/soc/qcom/apq8016_sbc.c
++++ b/sound/soc/qcom/apq8016_sbc.c
+@@ -19,6 +19,7 @@
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include "common.h"
+ #include "qdsp6/q6afe.h"
++#include "../codecs/rt5659.h"
+ 
+ #define MI2S_COUNT  (MI2S_QUINARY + 1)
+ 
+@@ -321,6 +322,54 @@
+ 	msm8916_qdsp6_add_ops(card);
+ }
+ 
++/*
++ * Samsung Galaxy C7: one RT5659 on Quinary MI2S.  There is no MCLK wired to
++ * the codec, so its PLL runs from BCLK1 (1.536 MHz, fixed by the CPU DAI).
++ * The codec is always the bit/frame clock consumer.
++ */
++static int msm8953_c7_be_hw_params(struct snd_pcm_substream *substream,
++				   struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
++	unsigned int sysclk = params_rate(params) * 256;
++	int ret;
++
++	ret = snd_soc_dai_set_fmt(codec_dai,
++				  SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_BC_FC);
++	if (ret)
++		return ret;
++
++	ret = snd_soc_dai_set_pll(codec_dai, 0, RT5659_PLL1_S_BCLK1,
++				  MI2S_BCLK_RATE, sysclk);
++	if (ret)
++		return ret;
++
++	return snd_soc_dai_set_sysclk(codec_dai, RT5659_SCLK_S_PLL1, sysclk,
++				      SND_SOC_CLOCK_IN);
++}
++
++static const struct snd_soc_ops msm8953_c7_be_ops = {
++	.startup = msm8916_qdsp6_startup,
++	.shutdown = msm8916_qdsp6_shutdown,
++	.hw_params = msm8953_c7_be_hw_params,
++};
++
++static void msm8953_c7_add_ops(struct snd_soc_card *card)
++{
++	struct apq8016_sbc_data *pdata = snd_soc_card_get_drvdata(card);
++	struct snd_soc_dai_link *link;
++	int i;
++
++	pdata->use_ibit_clk = true;
++	msm8916_qdsp6_add_ops(card);
++
++	for_each_card_prelinks(card, i, link) {
++		if (link->no_pcm)
++			link->ops = &msm8953_c7_be_ops;
++	}
++}
++
+ static const struct snd_kcontrol_new apq8016_sbc_snd_controls[] = {
+ 	SOC_DAPM_PIN_SWITCH("Headphone Jack"),
+ 	SOC_DAPM_PIN_SWITCH("Mic Jack"),
+@@ -386,6 +435,7 @@
+ 	{ .compatible = "qcom,apq8016-sbc-sndcard", .data = apq8016_sbc_add_ops },
+ 	{ .compatible = "qcom,msm8916-qdsp6-sndcard", .data = msm8916_qdsp6_add_ops },
+ 	{ .compatible = "qcom,msm8953-qdsp6-sndcard", .data = msm8953_qdsp6_add_ops },
++	{ .compatible = "samsung,c7lte-sndcard", .data = msm8953_c7_add_ops },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, apq8016_sbc_device_id);

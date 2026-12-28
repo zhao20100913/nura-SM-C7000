@@ -150,7 +150,9 @@ fi
 if [ "$DESKTOP" = "kde" ]; then
 	log "installing KDE Plasma (Wayland)"
 	KDE_PKGS="kde-plasma-desktop kwin-wayland plasma-nm plasma-pa powerdevil
-		maliit-keyboard maliit-framework konsole dolphin kinfocenter"
+		kwin-x11 plasma-session-x11 xserver-xorg xinit xauth xserver-xorg-legacy
+		xserver-xorg-input-libinput maliit-keyboard maliit-framework
+		konsole dolphin kinfocenter"
 	KDE_INSTALL=()
 	for pkg in $KDE_PKGS; do
 		if in_root apt-cache show "$pkg" >/dev/null 2>&1; then
@@ -202,7 +204,7 @@ for grp in sudo adm video audio input plugdev netdev dialout render; do
 	in_root groupadd -f "$grp"
 done
 if ! in_root id -u "$USERNAME" >/dev/null 2>&1; then
-	in_root useradd -m -s /bin/bash -G sudo,adm,video,audio,input,plugdev,netdev,dialout "$USERNAME"
+	in_root useradd -m -s /bin/bash -G sudo,adm,video,audio,input,plugdev,netdev,dialout,tty "$USERNAME"
 fi
 printf '%s:%s\n' "$USERNAME" "$PASSWORD" | in_root chpasswd
 in_root usermod -aG render "$USERNAME" 2>/dev/null || true
@@ -223,6 +225,7 @@ chown -R "$UID_:$GID_" "$ROOT/home/$USERNAME"
 chmod 0755 "$ROOT/usr/local/bin/c7-start-phosh" \
 	"$ROOT/usr/local/bin/c7-start-denial" \
 	"$ROOT/usr/local/bin/c7-start-kde" \
+	"$ROOT/usr/local/bin/c7-audio-route.sh" \
 	"$ROOT/usr/local/sbin/c7-usb-gadget.sh"
 chmod 0600 "$ROOT/etc/NetworkManager/system-connections/usb0.nmconnection"
 
@@ -232,7 +235,18 @@ KREL=$(cat "$BASE/kernel-release")
 mkdir -p "$ROOT/lib/modules"
 cp -a "$BASE/lib/modules/$KREL" "$ROOT/lib/modules/"
 mkdir -p "$ROOT/lib/firmware"
+mkdir -p "$ROOT/lib/firmware/msm-firmware-loader"
 cp -a "$BASE/lib/firmware/." "$ROOT/lib/firmware/"
+
+# msm-firmware-loader: the base rootfs ships the helper in /usr/bin, Ubuntu's
+# rootfs did not get it. Without it the service fails with 203/EXEC and the
+# modem/WiFi/GPU firmware from apnhlos/modem is never published to the kernel.
+# KWin then has no Adreno render node and fails with no renderer.
+if [ -d "$BASE/usr/bin" ]; then
+	mkdir -p "$ROOT/usr/bin"
+	cp -a "$BASE/usr/bin/." "$ROOT/usr/bin/"
+	chmod 0755 "$ROOT/usr/bin/msm-firmware-loader"*.sh 2>/dev/null || true
+fi
 
 # The mainline msm driver loads the Adreno blobs from adreno/, while the pmOS
 # firmware package ships them under qcom/.  Without these the GPU never probes
@@ -254,6 +268,7 @@ for unit in \
 	bluetooth.service \
 	msm-firmware-loader.service \
 	c7-wifi.service \
+	c7-audio-route.service \
 	c7-usb-gadget.service \
 	c7-usb-dhcpd.service \
 	getty@tty1.service \

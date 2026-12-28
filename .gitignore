@@ -3,3 +3,5 @@ out/
 *.img
 *.tar.md5
 tmp/
+
+.dts-cache/

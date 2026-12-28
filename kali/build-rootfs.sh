@@ -225,6 +225,7 @@ chmod 0755 "$ROOT/usr/local/bin/c7-start-phosh" \
 	"$ROOT/usr/local/bin/c7-start-denial" \
 	"$ROOT/usr/local/bin/c7-start-gnome" \
 	"$ROOT/usr/local/bin/c7-start-xfce" \
+	"$ROOT/usr/local/bin/c7-audio-route.sh" \
 	"$ROOT/usr/local/sbin/c7-usb-gadget.sh"
 chmod 0755 "$ROOT/usr/bin/c7-screen"
 if [ -f "$ROOT/usr/local/src/c7-pwrkey.c" ]; then
@@ -248,6 +249,7 @@ KREL=$(cat "$BASE/kernel-release")
 mkdir -p "$ROOT/lib/modules"
 cp -a "$BASE/lib/modules/$KREL" "$ROOT/lib/modules/"
 mkdir -p "$ROOT/lib/firmware"
+mkdir -p "$ROOT/lib/firmware/msm-firmware-loader"
 # Debian's wireless-regdb already installed regulatory.db as a symlink;
 # overwriting it with the pmOS file must replace the link, not write
 # through it (cp otherwise fails with "not writing through dangling
@@ -274,6 +276,7 @@ for unit in \
 	bluetooth.service \
 	msm-firmware-loader.service \
 	c7-wifi.service \
+	c7-audio-route.service \
 	c7-usb-gadget.service \
 	c7-usb-dhcpd.service \
 	c7-pwrkey.service \

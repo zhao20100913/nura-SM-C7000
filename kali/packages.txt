@@ -79,3 +79,5 @@ libc6-dev
 wlopm
 wlr-randr
 x11-xserver-utils
+alsa-utils
+xinput

@@ -39,10 +39,30 @@ fi
 if [ -z "${WAYLAND_DISPLAY:-}" ] || [ ! -S "$RUNTIME/$WAYLAND_DISPLAY" ]; then
 	export DISPLAY="${DISPLAY:-:0}"
 	export XAUTHORITY="${XAUTHORITY:-/home/c7/.Xauthority}"
+	# X11 revives the display on any input event.  XFCE/Xfwm turns DPMS back
+	# on as soon as the touchscreen or a key device reports movement, so on
+	# the off transition remove every slave input device from X, let queued
+	# events drain, then force DPMS off.  The physical power key is read
+	# directly from evdev by c7-pwrkey, so it still wakes the screen.
 	if [ "$ACTION" = off ]; then
+		: > /run/c7-screen.xinputs
+		if command -v xinput >/dev/null 2>&1; then
+			for id in $(xinput list --short 2>/dev/null |
+				sed -n '/\[slave/ s/.*id=\([0-9]*\).*/\1/p'); do
+				xinput disable "$id" 2>/dev/null &&
+					echo "$id" >> /run/c7-screen.xinputs
+			done
+			sleep 1
+		fi
 		xset dpms force off && echo "xset off ok"
 	else
 		xset dpms force on && echo "xset on ok"
+		if [ -s /run/c7-screen.xinputs ]; then
+			while read -r id; do
+				xinput enable "$id" 2>/dev/null
+			done < /run/c7-screen.xinputs
+			rm -f /run/c7-screen.xinputs
+		fi
 	fi
 	echo "$ACTION" >"$STATE"
 	exit 0

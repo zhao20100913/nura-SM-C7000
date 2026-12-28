@@ -1,0 +1,12 @@
+[Unit]
+Description=Route Q6AFE audio to the Galaxy C7 RT5659
+After=local-fs.target sound.target
+ConditionPathExists=/proc/asound/cards
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/c7-audio-route.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

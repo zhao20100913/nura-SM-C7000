@@ -60,6 +60,7 @@ xdg-desktop-portal-wlr
 pipewire
 pipewire-pulse
 wireplumber
+alsa-utils
 alsa-ucm-conf
 libgl1-mesa-dri
 mesa-utils
