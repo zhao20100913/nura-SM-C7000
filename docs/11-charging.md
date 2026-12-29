@@ -10,7 +10,7 @@ C7 的充电子系统是一颗 **Silicon Mitus SM5705**（MUIC + 开关充电器
 
 | 功能 | I2C 地址 / 总线 | 中断 | 驱动 / DTS 节点 |
 |---|---|---|---|
-| MUIC（BC1.2） | 0x25，i2c-sm5705（SDA GPIO98 / SCL GPIO99） | GPIO63 | `sm5705-muic.c`，`extcon@25` |
+| MUIC（BC1.2） | 0x25，i2c-sm5705（SDA GPIO98 / SCL GPIO99） | GPIO63 | `extcon-sm5705.c`，`extcon@25` |
 | 充电器 | 0x49，同一条 i2c-sm5705 总线 | GPIO61 | `sm5705-charger.c`，`charger@49` |
 | 电量计 | 0x71，独立的 i2c-sm5705-fg（SDA GPIO39 / SCL GPIO38） | GPIO62 | `sm5705-fuelgauge.c`，`fuel-gauge@71` |
 
