@@ -25,6 +25,10 @@ HB=$HOME/c7-heartbeat.log
 DIAG=$HOME/c7-diag.log
 MARK=$HOME/c7-kde-started
 SUDO="sudo -n"
+RESTART=0
+if [ "${1:-}" = "restart" ] || [ "${C7_KDE_RESTART:-0}" = "1" ]; then
+	RESTART=1
+fi
 
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}
@@ -46,6 +50,36 @@ if [ -s "$JREV" ]; then
     echo "========== previous boot: kwin / drm / crash lines =========="
     grep -iE 'kwin|segfault|SIGSEGV|SIGABRT|SIGBUS|drm_|backlight|powerdevil|atomic' "$JREV" 2>/dev/null | tail -n 40
     echo "========== end of kwin lines =========="
+fi
+
+# The previous KDE and Xorg logs are the most useful when a session dies.
+# They live in $HOME, so they survive a full system reset.
+if [ -s "$HOME/.kde-session.log" ] || [ -s "$HOME/.kde-x11.log" ]; then
+    echo "========== previous KDE session logs =========="
+    if [ -s "$HOME/.kde-x11.log" ]; then
+        echo "--- ~/.kde-x11.log (last 60 lines)"
+        tail -n 60 "$HOME/.kde-x11.log"
+    fi
+    if [ -s "$HOME/.kde-session.log" ]; then
+        echo "--- ~/.kde-session.log (last 60 lines)"
+        tail -n 60 "$HOME/.kde-session.log"
+    fi
+    echo "========== end of KDE session logs =========="
+fi
+if [ -s "$HOME/.local/share/xorg/Xorg.0.log" ] || [ -s /var/log/Xorg.0.log ]; then
+    echo "========== previous Xorg log =========="
+    if [ -s "$HOME/.local/share/xorg/Xorg.0.log" ]; then
+        tail -n 80 "$HOME/.local/share/xorg/Xorg.0.log"
+    fi
+    if [ -s /var/log/Xorg.0.log ]; then
+        tail -n 80 /var/log/Xorg.0.log
+    fi
+    echo "========== end of Xorg log =========="
+fi
+if [ -s "$HB" ]; then
+    echo "========== last heartbeats =========="
+    tail -n 5 "$HB"
+    echo "========== end of heartbeats =========="
 fi
 
 # ------------------------------------------------------------------ diag dump
@@ -72,7 +106,7 @@ fi
 } > "$DIAG" 2>&1
 
 # ---------------------------------------------------------------- crash guard
-if [ -f "$MARK" ]; then
+if [ "$RESTART" = 0 ] && [ -f "$MARK" ]; then
     was=$(cat "$MARK" 2>/dev/null || echo 0)
     now=$(date +%s)
     if [ "$now" -ge 0 ] 2>/dev/null && [ $((now - was)) -lt 600 ] 2>/dev/null; then
@@ -83,7 +117,8 @@ if [ -f "$MARK" ]; then
         echo "  systemd journal         : tail -n 200 ~/c7-journal.prev.log"
         echo "  last heartbeats         : tail -n 5 ~/c7-heartbeat.log"
         echo "  diag                    : cat ~/c7-diag.log"
-        echo "  start KDE again         : /usr/local/bin/c7-start-kde"
+        echo "  start KDE again         : /usr/local/bin/c7-start-kde restart"
+        echo "  force Wayland test      : C7_KDE_MODE=wayland /usr/local/bin/c7-start-kde restart"
         echo "============================================================="
         exec bash -l
     fi
@@ -103,35 +138,39 @@ rm -f "$LOG" "$JLOG"
       sync; sleep 2
   done ) &
 
+# --------------------------------------------------------------- mode
+MODE=${C7_KDE_MODE:-x11}
+case "$MODE" in
+    wayland|x11) ;;
+    *) echo "c7-start-kde: unknown C7_KDE_MODE=$MODE, using x11"; MODE=x11 ;;
+esac
+
 # --------------------------------------------------------------- environment
-export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE
 export DESKTOP_SESSION=plasma
-export MOZ_ENABLE_WAYLAND=1
-export QT_QPA_PLATFORM=wayland
 export QT_QUICK_BACKEND=software
-export LIBGL_ALWAYS_SOFTWARE=1
-export GALLIUM_DRIVER=llvmpipe
-export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
 export KWIN_DRM_DISABLE_MODIFIERS=1
 export KWIN_DRM_USE_PLANE_PROPERTIES=0
 export KDE_FULL_SESSION=true
 export KDE_SESSION_VERSION=6
-unset DISPLAY
+unset DISPLAY WAYLAND_DISPLAY
 
 # msm and qcom_q6v5_pas are loaded by msm-firmware-loader.service after it
-# has published the firmware; wait for the DRM card and the GPU render node.
+# has published the firmware; wait for the DRM card (Wayland also needs the
+# GPU render node).
 i=0
 while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
 done
-i=0
-while [ ! -e /dev/dri/renderD128 ] && [ -e /dev/dri/card0 ] && [ "$i" -lt 20 ]; do
-    sleep 1
-    i=$((i + 1))
-done
+if [ "$MODE" = "wayland" ]; then
+    i=0
+    while [ ! -e /dev/dri/renderD128 ] && [ -e /dev/dri/card0 ] && [ "$i" -lt 20 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+fi
 if [ ! -e /dev/dri/card0 ]; then
     echo "c7-start-kde: no /dev/dri/card0 - dropping to a shell"
     exec bash -l
@@ -146,16 +185,36 @@ date +%s > "$MARK" 2>/dev/null
 
 echo ""
 echo "c7-start-kde: power: $(for p in /sys/class/power_supply/*; do [ -d "$p" ] || continue; printf '%s=%s%%/%s ' "$(basename "$p")" "$(cat "$p/capacity" 2>/dev/null || echo -)" "$(cat "$p/status" 2>/dev/null || echo -)"; done)"
-echo "c7-start-kde: starting Plasma (Wayland, software GL); logging to ~/c7-boot.log + ~/c7-journal.log"
-startplasma-wayland > "$HOME/.kde-session.log" 2>&1
-rc=$?
-echo "c7-start-kde: startplasma-wayland exited with $rc"
-if command -v startplasma-x11 >/dev/null 2>&1 && command -v startx >/dev/null 2>&1; then
-    echo "c7-start-kde: trying X11 session (startx + startplasma-x11)"
-    unset WAYLAND_DISPLAY
+if [ "$MODE" = "wayland" ]; then
+    export XDG_SESSION_TYPE=wayland
+    export QT_QPA_PLATFORM=wayland
+    export MOZ_ENABLE_WAYLAND=1
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+    export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+    echo "c7-start-kde: starting Plasma (Wayland, software GL); logging to ~/.kde-session.log"
+    startplasma-wayland > "$HOME/.kde-session.log" 2>&1
+    rc=$?
+    echo "c7-start-kde: startplasma-wayland exited with $rc"
+    if [ "$rc" -ne 0 ]; then
+        echo "c7-start-kde: last 20 lines of ~/.kde-session.log"
+        tail -n 20 "$HOME/.kde-session.log"
+    fi
+else
     export XDG_SESSION_TYPE=x11
     export QT_QPA_PLATFORM=xcb
-    startx /usr/bin/startplasma-x11 -- :0 -keeptty > "$HOME/.kde-x11.log" 2>&1
-    echo "c7-start-kde: startplasma-x11 exited with $?"
+    unset MOZ_ENABLE_WAYLAND
+    # Let Xorg keep its normal hardware glamor path; only the KDE session
+    # itself is forced onto llvmpipe.  This avoids the KWin Wayland/DRM
+    # compositing path that hard-resets the phone.
+    unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
+    echo "c7-start-kde: starting Plasma (X11; KWin/Plasma GL via llvmpipe); logging to ~/.kde-x11.log"
+    startx /usr/bin/env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=llvmpipe /usr/bin/startplasma-x11 -- :0 -keeptty > "$HOME/.kde-x11.log" 2>&1
+    rc=$?
+    echo "c7-start-kde: startplasma-x11 exited with $rc"
+    if [ "$rc" -ne 0 ]; then
+        echo "c7-start-kde: last 20 lines of ~/.kde-x11.log"
+        tail -n 20 "$HOME/.kde-x11.log"
+    fi
 fi
 exec bash -l

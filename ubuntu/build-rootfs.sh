@@ -264,6 +264,7 @@ in_root depmod -a "$KREL"
 log "enabling services"
 for unit in \
 	ssh.service \
+	c7-ssh-hostkeys.service \
 	NetworkManager.service \
 	bluetooth.service \
 	msm-firmware-loader.service \
