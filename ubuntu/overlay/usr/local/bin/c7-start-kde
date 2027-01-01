@@ -103,6 +103,10 @@ fi
     done
     echo "--- power_supply";       ls /sys/class/power_supply 2>&1
     echo "--- loginctl";           loginctl list-sessions 2>&1
+    echo "--- systemd user GL env"
+    systemctl --user show-environment 2>&1 | grep -Ei 'LIBGL|GALLIUM|MESA|QT_QUICK|XDG_SESSION_TYPE|QT_QPA_PLATFORM' || true
+    echo "--- environment.d"
+    cat "$HOME/.config/environment.d/10-c7-kde.conf" 2>&1
 } > "$DIAG" 2>&1
 
 # ---------------------------------------------------------------- crash guard
@@ -156,6 +160,33 @@ export KDE_FULL_SESSION=true
 export KDE_SESSION_VERSION=6
 unset DISPLAY WAYLAND_DISPLAY
 
+# Plasma 6's systemd boot starts KWin and Plasma Shell from systemd user
+# units.  Those units do not inherit the environment given to startx, so
+# the software-GL variables must also live in the systemd user manager.
+# environment.d covers boot; set-environment covers an already-running
+# manager and is harmless if it fails.
+set_kde_systemd_env() {
+    if [ "$MODE" = "wayland" ]; then
+        st=wayland; qpa=wayland
+    else
+        st=x11; qpa=xcb
+    fi
+    systemctl --user set-environment \
+        LIBGL_ALWAYS_SOFTWARE=1 \
+        GALLIUM_DRIVER=llvmpipe \
+        MESA_LOADER_DRIVER_OVERRIDE=llvmpipe \
+        QT_QUICK_BACKEND=software \
+        XDG_SESSION_TYPE="$st" \
+        QT_QPA_PLATFORM="$qpa" \
+        XDG_CURRENT_DESKTOP=KDE \
+        XDG_SESSION_DESKTOP=KDE \
+        DESKTOP_SESSION=plasma \
+        KDE_FULL_SESSION=true \
+        KDE_SESSION_VERSION=6 \
+        2>/dev/null || true
+}
+set_kde_systemd_env
+
 # msm and qcom_q6v5_pas are loaded by msm-firmware-loader.service after it
 # has published the firmware; wait for the DRM card (Wayland also needs the
 # GPU render node).
@@ -205,8 +236,8 @@ else
     export QT_QPA_PLATFORM=xcb
     unset MOZ_ENABLE_WAYLAND
     # Let Xorg keep its normal hardware glamor path; only the KDE session
-    # itself is forced onto llvmpipe.  This avoids the KWin Wayland/DRM
-    # compositing path that hard-resets the phone.
+    # itself is forced onto llvmpipe.  The systemd user environment above
+    # is what reaches KWin/Plasma when they boot as systemd units.
     unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
     echo "c7-start-kde: starting Plasma (X11; KWin/Plasma GL via llvmpipe); logging to ~/.kde-x11.log"
     startx /usr/bin/env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=llvmpipe /usr/bin/startplasma-x11 -- :0 -keeptty > "$HOME/.kde-x11.log" 2>&1
